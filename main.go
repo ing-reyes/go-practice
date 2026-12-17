@@ -29,6 +29,7 @@ type UpdateUserDTO struct {
 var (
 	ErrUserNotFound = errors.New("Usuario no encontrado")
 	ErrInvalidInput = errors.New("Datos inválidos")
+	ErrNotAvailable = errors.New("Correo no disponible")
 )
 
 // 2. Puertos / Contrato
@@ -36,6 +37,7 @@ type UserStore interface {
 	Create(dto CreateUserDTO) (User, error)
 	GetAll() []User
 	GetByID(id string) (User, error)
+	GetByEmail(email string) (User, error)
 	Update(id string, dto UpdateUserDTO) (User, error)
 	Delete(id string) error
 }
@@ -61,6 +63,12 @@ func (s *MemoryUserStore) Create(dto CreateUserDTO) (User, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	for _, u := range s.users {
+		if u.Email == dto.Email {
+			return User{}, ErrNotAvailable
+		}
+	}
 
 	id := fmt.Sprintf("%d", s.nextID)
 	s.nextID++
@@ -94,6 +102,18 @@ func (s *MemoryUserStore) GetByID(id string) (User, error) {
 		return User{}, ErrUserNotFound
 	}
 	return user, nil
+}
+
+func (s *MemoryUserStore) GetByEmail(email string) (User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, u := range s.users {
+		if u.Email == email {
+			return u, nil
+		}
+	}
+	return User{}, ErrUserNotFound
 }
 
 func (s *MemoryUserStore) Update(id string, dto UpdateUserDTO) (User, error) {
@@ -167,6 +187,10 @@ func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "name y email son obligatorios")
 			return
 		}
+		if errors.Is(err, ErrNotAvailable) {
+			writeError(w, http.StatusBadRequest, "email no disponible")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "error interno")
 		return
 	}
@@ -182,6 +206,21 @@ func (h *UserHandler) GetUsers(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) GetUserByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	user, err := h.store.GetByID(id)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "error interno")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (h *UserHandler) GetUserByEmail(w http.ResponseWriter, r *http.Request) {
+	email := r.PathValue("email")
+	user, err := h.store.GetByEmail(email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			writeError(w, http.StatusNotFound, err.Error())
@@ -241,6 +280,7 @@ func main() {
 	mux.HandleFunc("POST /users", handler.CreateUser)
 	mux.HandleFunc("GET /users", handler.GetUsers)
 	mux.HandleFunc("GET /users/{id}", handler.GetUserByID)
+	mux.HandleFunc("GET /users/email/{email}", handler.GetUserByEmail)
 	mux.HandleFunc("PATCH /users/{id}", handler.UpdateUser)
 	mux.HandleFunc("DELETE /users/{id}", handler.DeleteUser)
 
